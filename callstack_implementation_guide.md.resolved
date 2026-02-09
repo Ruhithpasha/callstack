@@ -1,0 +1,914 @@
+# Call Stack V1 (MVP) - Implementation Guide
+
+> **Cloud-Based API Testing Platform**
+
+---
+
+## 1. System Architecture
+
+Call Stack follows a **simplified two-tier architecture** with client-side API testing:
+
+```
+┌────────────────────────────────────────────────────────────────────────┐
+│                         CALL STACK ARCHITECTURE                         │
+├────────────────────────────────────────────────────────────────────────┤
+│                                                                         │
+│  👤 User's Browser (React SPA)                                         │
+│  ┌─────────────────────────────────────────────────────────────────┐   │
+│  │                                                                   │   │
+│  │  ┌──────────────────┐    ┌──────────────────────────────────┐  │   │
+│  │  │   Call Stack UI   │    │   HTTP Executor (Client-Side)    │  │   │
+│  │  │  (React 19 App)   │    │   • Makes API calls directly     │  │   │
+│  │  │                    │    │   • Runs assertions locally      │  │   │
+│  │  │  • Auth pages      │    │   • Captures timing/response     │  │   │
+│  │  │  • Request Builder │    │   • Works with localhost:XXXX   │  │   │
+│  │  │  • Collections     │    │                                  │  │   │
+│  │  │  • Reports         │    │  User's Target API (localhost)  │  │   │
+│  │  └──────────────────┘    └───────────────┬──────────────────┘  │   │
+│  │           │                              │                      │   │
+│  │           │ Save/Load                    │ Direct HTTP Call     │   │
+│  │           ▼                              ▼                      │   │
+│  └─────────────────────────────────────────────────────────────────┘   │
+│              │                                                          │
+│              │ HTTPS (Auth, Storage, Reports)                          │
+│              ▼                                                          │
+│  ┌─────────────────────────────────────────────────────────────────┐   │
+│  │                    BACKEND SERVICE (Heroku)                       │   │
+│  │                                                                   │   │
+│  │  • User Authentication (JWT)                                      │   │
+│  │  • Collections & Requests CRUD                                    │   │
+│  │  • History & Run Results Storage                                  │   │
+│  │  • Report Generation (PDF/JSON)                                   │   │
+│  │  • Dashboard Analytics                                            │   │
+│  │                                                                   │   │
+│  │  ❌ NO API call execution (done in browser)                      │   │
+│  └─────────────────────────────────────────────────────────────────┘   │
+│              │                                                          │
+│              ▼                                                          │
+│  ┌─────────────────────────────────────────────────────────────────┐   │
+│  │                      MONGODB ATLAS                                │   │
+│  │  Users │ Collections │ Requests │ History │ Runs                 │   │
+│  └─────────────────────────────────────────────────────────────────┘   │
+│                                                                         │
+└────────────────────────────────────────────────────────────────────────┘
+```
+
+### Architecture Decisions
+
+| Decision | Rationale |
+|----------|-----------|
+| Client-side API Testing | Users can test localhost, no server resources used, parallel execution |
+| 2-Service Architecture | Simpler deployment, lower costs (Frontend + Backend only) |
+| MongoDB | Flexible schema for dynamic request/response data |
+| JWT Auth | Stateless, scalable authentication |
+| Heroku | Simple deployment, built-in SSL, easy scaling |
+
+### Why Client-Side Testing?
+
+| Benefit | Explanation |
+|---------|-------------|
+| ✅ Test localhost | Users can test `http://localhost:3000` |
+| ✅ No blocking | Each user's browser handles their own requests |
+| ✅ Parallel users | 100 users testing simultaneously - no problem |
+| ✅ No server costs | Test execution uses user's machine |
+| ✅ Faster | Direct connection, no server hop |
+
+---
+
+## 2. Tech Stack
+
+### Frontend
+
+| Technology | Purpose |
+|------------|---------|
+| React 19 | UI Framework (latest) |
+| React Router v7 | Client-side routing |
+| shadcn/ui | UI component library |
+| Radix UI | Accessible primitives (used by shadcn) |
+| Tailwind CSS | Styling |
+| Zod | Schema validation |
+| React Hook Form | Form management (with Zod resolver) |
+| Zustand | State management |
+| Monaco Editor | Code/JSON editor |
+| Axios | HTTP client (for backend API) |
+| jsPDF | PDF export |
+| Sonner | Toast notifications |
+| Lucide React | Icons |
+
+### Backend Service
+
+| Technology | Purpose |
+|------------|---------|
+| Node.js 20 LTS | Runtime |
+| Express.js | Web framework |
+| Mongoose | MongoDB ODM |
+| Zod | Request validation |
+| bcryptjs | Password hashing |
+| jsonwebtoken | JWT handling |
+| express-rate-limit | Rate limiting |
+| helmet | Security headers |
+| cors | CORS handling |
+| nodemailer | Email service |
+| pdfkit | PDF generation |
+
+---
+
+## 3. Backend Folder Structure
+
+```
+backend/
+├── src/
+│   ├── config/
+│   │   ├── database.js          # MongoDB connection
+│   │   ├── environment.js       # Env validation with Zod
+│   │   └── constants.js         # App constants
+│   ├── controllers/
+│   │   ├── auth.controller.js
+│   │   ├── user.controller.js
+│   │   ├── collection.controller.js
+│   │   ├── request.controller.js
+│   │   ├── history.controller.js
+│   │   ├── run.controller.js
+│   │   └── dashboard.controller.js
+│   ├── middleware/
+│   │   ├── auth.middleware.js    # JWT verification
+│   │   ├── validate.middleware.js # Zod validation
+│   │   ├── rateLimit.middleware.js
+│   │   └── error.middleware.js
+│   ├── models/
+│   │   ├── User.js
+│   │   ├── Collection.js
+│   │   ├── Request.js
+│   │   ├── Folder.js
+│   │   ├── History.js
+│   │   └── Run.js
+│   ├── repositories/            # Data access layer
+│   │   ├── base.repository.js   # Base CRUD operations
+│   │   ├── user.repository.js
+│   │   ├── collection.repository.js
+│   │   ├── request.repository.js
+│   │   ├── history.repository.js
+│   │   └── run.repository.js
+│   ├── routes/
+│   │   ├── index.js
+│   │   ├── auth.routes.js
+│   │   ├── user.routes.js
+│   │   ├── collection.routes.js
+│   │   ├── request.routes.js
+│   │   ├── history.routes.js
+│   │   ├── run.routes.js
+│   │   └── dashboard.routes.js
+│   ├── schemas/                 # Zod validation schemas
+│   │   ├── auth.schema.js
+│   │   ├── user.schema.js
+│   │   ├── collection.schema.js
+│   │   ├── request.schema.js
+│   │   └── run.schema.js
+│   ├── services/
+│   │   ├── auth.service.js
+│   │   ├── email.service.js
+│   │   └── report.service.js
+│   ├── utils/
+│   │   ├── ApiError.js
+│   │   ├── ApiResponse.js
+│   │   └── asyncHandler.js
+│   └── app.js
+├── .env.example
+├── package.json
+└── server.js
+```
+
+### Repository Pattern Example
+
+```javascript
+// repositories/base.repository.js
+class BaseRepository {
+  constructor(model) {
+    this.model = model;
+  }
+
+  async findById(id) {
+    return this.model.findById(id);
+  }
+
+  async findOne(query) {
+    return this.model.findOne(query);
+  }
+
+  async find(query, options = {}) {
+    return this.model.find(query)
+      .sort(options.sort)
+      .skip(options.skip)
+      .limit(options.limit);
+  }
+
+  async create(data) {
+    return this.model.create(data);
+  }
+
+  async updateById(id, data) {
+    return this.model.findByIdAndUpdate(id, data, { new: true });
+  }
+
+  async deleteById(id) {
+    return this.model.findByIdAndDelete(id);
+  }
+}
+
+// repositories/user.repository.js
+class UserRepository extends BaseRepository {
+  constructor() {
+    super(User);
+  }
+
+  async findByEmail(email) {
+    return this.findOne({ email });
+  }
+
+  async findByResetToken(token) {
+    return this.findOne({ 
+      resetToken: token,
+      resetTokenExpiry: { $gt: Date.now() }
+    });
+  }
+}
+```
+
+---
+
+## 4. Frontend Folder Structure
+
+```
+frontend/
+├── public/
+│   └── index.html
+├── src/
+│   ├── components/
+│   │   ├── ui/                  # shadcn/ui components
+│   │   │   ├── button.jsx
+│   │   │   ├── input.jsx
+│   │   │   ├── dialog.jsx
+│   │   │   ├── dropdown-menu.jsx
+│   │   │   ├── tabs.jsx
+│   │   │   ├── card.jsx
+│   │   │   └── ...
+│   │   ├── layout/
+│   │   │   ├── Header.jsx
+│   │   │   ├── Sidebar.jsx
+│   │   │   └── Layout.jsx
+│   │   ├── auth/
+│   │   │   ├── LoginForm.jsx
+│   │   │   ├── SignupForm.jsx
+│   │   │   └── ForgotPassword.jsx
+│   │   ├── request/
+│   │   │   ├── RequestBuilder.jsx
+│   │   │   ├── UrlBar.jsx
+│   │   │   ├── ParamsEditor.jsx
+│   │   │   ├── HeadersEditor.jsx
+│   │   │   ├── BodyEditor.jsx
+│   │   │   ├── AuthEditor.jsx
+│   │   │   └── ResponseViewer.jsx
+│   │   ├── collection/
+│   │   │   ├── CollectionList.jsx
+│   │   │   ├── CollectionItem.jsx
+│   │   │   ├── FolderTree.jsx
+│   │   │   └── CollectionRunner.jsx
+│   │   ├── test/
+│   │   │   ├── TestRulesEditor.jsx
+│   │   │   ├── AssertionRow.jsx
+│   │   │   └── TestResults.jsx
+│   │   └── report/
+│   │       ├── RunSummary.jsx
+│   │       ├── RunDetails.jsx
+│   │       └── ExportButtons.jsx
+│   ├── pages/
+│   │   ├── Dashboard.jsx
+│   │   ├── Collections.jsx
+│   │   ├── RequestPage.jsx
+│   │   ├── History.jsx
+│   │   ├── Reports.jsx
+│   │   ├── Profile.jsx
+│   │   ├── Login.jsx
+│   │   ├── Signup.jsx
+│   │   └── ResetPassword.jsx
+│   ├── hooks/
+│   │   ├── useAuth.js
+│   │   ├── useRequest.js
+│   │   └── useCollection.js
+│   ├── lib/
+│   │   ├── utils.js             # shadcn utility (cn function)
+│   │   ├── httpExecutor.js      # Client-side API executor
+│   │   └── assertionEngine.js   # Client-side assertions
+│   ├── store/
+│   │   ├── authStore.js         # Zustand auth state
+│   │   ├── collectionStore.js
+│   │   └── requestStore.js
+│   ├── schemas/                 # Zod schemas (shared with backend)
+│   │   ├── auth.schema.js
+│   │   ├── request.schema.js
+│   │   └── collection.schema.js
+│   ├── services/
+│   │   ├── api.js               # Axios instance for backend
+│   │   ├── auth.service.js
+│   │   ├── collection.service.js
+│   │   ├── request.service.js
+│   │   └── run.service.js
+│   ├── App.jsx
+│   ├── main.jsx
+│   └── index.css
+├── components.json              # shadcn/ui config
+├── .env.example
+├── package.json
+├── tailwind.config.js
+└── vite.config.js
+```
+
+### Why Zustand Stores?
+
+Zustand provides lightweight global state management:
+
+```javascript
+// store/authStore.js
+import { create } from 'zustand';
+import { persist } from 'zustand/middleware';
+
+export const useAuthStore = create(
+  persist(
+    (set) => ({
+      user: null,
+      token: null,
+      isAuthenticated: false,
+      
+      login: (user, token) => set({ 
+        user, 
+        token, 
+        isAuthenticated: true 
+      }),
+      
+      logout: () => set({ 
+        user: null, 
+        token: null, 
+        isAuthenticated: false 
+      }),
+    }),
+    { name: 'auth-storage' }
+  )
+);
+
+// Usage in components:
+const { user, login, logout } = useAuthStore();
+```
+
+---
+
+## 5. Database Schema (MongoDB Collections)
+
+### Users Collection
+```javascript
+{
+  _id: ObjectId,
+  email: String,           // unique, indexed
+  password: String,        // bcrypt hashed
+  name: String,
+  avatar: String,
+  resetToken: String,
+  resetTokenExpiry: Date,
+  createdAt: Date,
+  updatedAt: Date
+}
+```
+
+### Collections Collection
+```javascript
+{
+  _id: ObjectId,
+  userId: ObjectId,        // ref: Users, indexed
+  name: String,
+  description: String,
+  folders: [{
+    _id: ObjectId,
+    name: String,
+    parentId: ObjectId     // null for root
+  }],
+  createdAt: Date,
+  updatedAt: Date
+}
+```
+
+### Requests Collection
+```javascript
+{
+  _id: ObjectId,
+  userId: ObjectId,        // indexed
+  collectionId: ObjectId,  // indexed
+  folderId: ObjectId,      // nullable
+  name: String,
+  method: String,          // GET, POST, PUT, DELETE, PATCH
+  url: String,
+  params: [{ key: String, value: String, enabled: Boolean }],
+  headers: [{ key: String, value: String, enabled: Boolean }],
+  body: {
+    type: String,          // json, form-data, none
+    content: Mixed
+  },
+  auth: {
+    type: String,          // none, bearer, api-key, basic
+    token: String,
+    apiKey: { key: String, value: String, addTo: String },
+    basic: { username: String, password: String }
+  },
+  testRules: [{
+    type: String,          // status, jsonField, contains, responseTime
+    field: String,
+    operator: String,      // equals, exists, contains, lessThan
+    expected: Mixed
+  }],
+  createdAt: Date,
+  updatedAt: Date
+}
+```
+
+### History Collection
+```javascript
+{
+  _id: ObjectId,
+  userId: ObjectId,        // indexed
+  requestId: ObjectId,
+  request: { method, url, headers, body },
+  response: { status, statusText, headers, body, size, time },
+  createdAt: Date          // indexed, TTL: 30 days
+}
+```
+
+### Runs Collection
+```javascript
+{
+  _id: ObjectId,
+  userId: ObjectId,        // indexed
+  collectionId: ObjectId,
+  name: String,
+  status: String,          // completed, failed, stopped
+  summary: { total, passed, failed, avgResponseTime },
+  results: [{
+    requestId: ObjectId,
+    requestName: String,
+    status: String,        // passed, failed
+    response: { status, time, size },
+    assertions: [{ type, passed, message }],
+    error: String
+  }],
+  startedAt: Date,
+  completedAt: Date
+}
+```
+
+### Indexes
+```javascript
+db.users.createIndex({ email: 1 }, { unique: true });
+db.collections.createIndex({ userId: 1 });
+db.requests.createIndex({ userId: 1, collectionId: 1 });
+db.history.createIndex({ userId: 1, createdAt: -1 });
+db.history.createIndex({ createdAt: 1 }, { expireAfterSeconds: 2592000 });
+db.runs.createIndex({ userId: 1, createdAt: -1 });
+```
+
+---
+
+## 6. REST API Endpoints
+
+### Authentication
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| POST | `/api/v1/auth/signup` | Register new user |
+| POST | `/api/v1/auth/login` | Login user |
+| POST | `/api/v1/auth/forgot-password` | Request password reset |
+| POST | `/api/v1/auth/reset-password` | Reset password with token |
+
+### User
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| GET | `/api/v1/users/me` | Get current user profile |
+| PUT | `/api/v1/users/me` | Update profile |
+| PUT | `/api/v1/users/me/password` | Change password |
+| DELETE | `/api/v1/users/me` | Delete account |
+
+### Collections
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| GET | `/api/v1/collections` | List user collections |
+| POST | `/api/v1/collections` | Create collection |
+| GET | `/api/v1/collections/:id` | Get collection details |
+| PUT | `/api/v1/collections/:id` | Update collection |
+| DELETE | `/api/v1/collections/:id` | Delete collection |
+| POST | `/api/v1/collections/:id/folders` | Add folder |
+| POST | `/api/v1/collections/:id/duplicate` | Duplicate collection |
+
+### Requests
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| GET | `/api/v1/requests` | List requests (query: collectionId) |
+| POST | `/api/v1/requests` | Create request |
+| GET | `/api/v1/requests/:id` | Get request details |
+| PUT | `/api/v1/requests/:id` | Update request |
+| DELETE | `/api/v1/requests/:id` | Delete request |
+| POST | `/api/v1/requests/:id/duplicate` | Duplicate request |
+
+### History
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| GET | `/api/v1/history` | List execution history |
+| GET | `/api/v1/history/:id` | Get history details |
+| DELETE | `/api/v1/history` | Clear all history |
+
+### Runs (Results Storage)
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| POST | `/api/v1/runs` | Save collection run results |
+| GET | `/api/v1/runs` | List runs |
+| GET | `/api/v1/runs/:id` | Get run details |
+| GET | `/api/v1/runs/:id/export/json` | Export as JSON |
+| GET | `/api/v1/runs/:id/export/pdf` | Export as PDF |
+
+### Dashboard
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| GET | `/api/v1/dashboard/stats` | Get dashboard analytics |
+| GET | `/api/v1/dashboard/recent-runs` | Recent run summaries |
+
+---
+
+## 7. Client-Side HTTP Executor
+
+Since API testing happens in the browser, here's the client-side execution engine:
+
+```javascript
+// lib/httpExecutor.js
+import axios from 'axios';
+
+export async function executeRequest(requestConfig) {
+  const { method, url, headers, body, auth, params } = requestConfig;
+  
+  // Build URL with query params
+  const urlWithParams = buildUrlWithParams(url, params);
+  
+  // Build headers with auth
+  const finalHeaders = buildHeaders(headers, auth);
+  
+  const startTime = performance.now();
+  
+  try {
+    const response = await axios({
+      method,
+      url: urlWithParams,
+      headers: finalHeaders,
+      data: body?.content,
+      timeout: 30000,
+      validateStatus: () => true, // Accept all status codes
+    });
+    
+    const endTime = performance.now();
+    
+    return {
+      success: true,
+      status: response.status,
+      statusText: response.statusText,
+      headers: response.headers,
+      body: response.data,
+      time: Math.round(endTime - startTime),
+      size: JSON.stringify(response.data).length,
+    };
+  } catch (error) {
+    return {
+      success: false,
+      error: error.message,
+      time: Math.round(performance.now() - startTime),
+    };
+  }
+}
+
+// lib/assertionEngine.js
+export function runAssertions(response, testRules) {
+  return testRules.map(rule => {
+    switch (rule.type) {
+      case 'status':
+        return {
+          type: 'status',
+          passed: response.status === rule.expected,
+          message: `Status ${response.status} ${response.status === rule.expected ? '==' : '!='} ${rule.expected}`
+        };
+      case 'jsonField':
+        const value = getJsonPath(response.body, rule.field);
+        return {
+          type: 'jsonField',
+          passed: rule.operator === 'exists' ? value !== undefined : value === rule.expected,
+          message: `Field ${rule.field} ${rule.operator} ${rule.expected}`
+        };
+      case 'responseTime':
+        return {
+          type: 'responseTime',
+          passed: response.time < rule.expected,
+          message: `Response time ${response.time}ms < ${rule.expected}ms`
+        };
+      default:
+        return { type: rule.type, passed: false, message: 'Unknown assertion' };
+    }
+  });
+}
+```
+
+---
+
+## 8. Execution Flow (Client-Side Testing)
+
+### Single Request Execution
+
+```
+┌─────────────────────────────────────────────────────────────────┐
+│  USER'S BROWSER (React App)                                      │
+├─────────────────────────────────────────────────────────────────┤
+│                                                                   │
+│  1. User builds request in UI                                    │
+│     └── URL: http://localhost:3000/api/users                     │
+│     └── Method: POST                                             │
+│     └── Body: { "name": "John" }                                 │
+│                                                                   │
+│  2. User clicks "SEND"                                           │
+│     └── httpExecutor.executeRequest(config)                      │
+│                                                                   │
+│  3. Browser makes HTTP call directly                             │
+│     └── axios.post("http://localhost:3000/api/users", ...)      │
+│                                         │                        │
+│                                         ▼                        │
+│                              ┌──────────────────┐                │
+│                              │  User's Local    │                │
+│                              │  API Server      │                │
+│                              │  localhost:3000  │                │
+│                              └──────────────────┘                │
+│                                         │                        │
+│  4. Response received                   │                        │
+│     └── { status: 201, body: {...} }   ◄┘                        │
+│                                                                   │
+│  5. Run assertions locally                                       │
+│     └── assertionEngine.runAssertions(response, testRules)      │
+│                                                                   │
+│  6. Display results in UI                                        │
+│                                                                   │
+│  7. Save to history (optional)                                   │
+│     └── POST /api/v1/history → Backend                          │
+│                                                                   │
+└─────────────────────────────────────────────────────────────────┘
+```
+
+### Collection Run Flow
+
+```
+1. User selects collection → clicks "Run All"
+2. Frontend fetches all requests in collection
+3. For each request (sequentially):
+   a. executeRequest(request)
+   b. runAssertions(response, testRules)
+   c. Record result
+   d. If stopOnFailure && failed → stop
+4. Compile summary (passed/failed/total)
+5. Save run results → POST /api/v1/runs
+6. Display summary in UI
+```
+
+---
+
+## 9. Authentication Flow
+
+### Signup Flow
+```
+1. User submits email + password + name
+2. Frontend validates with Zod schema
+3. POST /api/v1/auth/signup
+4. Backend validates, checks email uniqueness
+5. Hash password with bcrypt (rounds: 12)
+6. Create User document
+7. Generate JWT (exp: 7d)
+8. Return token + user data
+9. Frontend stores in Zustand + localStorage
+```
+
+### Login Flow
+```
+1. User submits email + password
+2. POST /api/v1/auth/login
+3. Backend finds user, compares password
+4. Generate JWT (payload: userId, email)
+5. Return token + user data
+6. Frontend stores in authStore
+```
+
+### Password Reset Flow
+```
+1. User requests reset → POST /forgot-password
+2. Generate secure random token
+3. Store hashed token + expiry (1 hour)
+4. Send email with reset link
+5. User clicks link → frontend reset page
+6. User submits new password + token
+7. Verify token, update password
+8. Invalidate token
+```
+
+---
+
+## 10. Report Generation Flow
+
+```
+┌──────────────────────────────────────────────────────────────┐
+│                    REPORT GENERATION                          │
+├──────────────────────────────────────────────────────────────┤
+│                                                               │
+│  1. Collection Run Completes (in browser)                     │
+│     └── Results saved via POST /api/v1/runs                  │
+│                                                               │
+│  2. User Views Report                                         │
+│     └── Fetch: GET /api/v1/runs/:id                          │
+│                                                               │
+│  3. Display Components:                                       │
+│     ├── Summary Card (passed/failed/total)                    │
+│     ├── Response Time Chart                                   │
+│     ├── Results Table (expandable rows)                       │
+│     └── Failure Details with logs                             │
+│                                                               │
+│  4. Export Options:                                           │
+│     ├── JSON → GET /api/v1/runs/:id/export/json              │
+│     └── PDF  → GET /api/v1/runs/:id/export/pdf               │
+│                                                               │
+└──────────────────────────────────────────────────────────────┘
+```
+
+---
+
+## 11. Deployment (To Be Detailed Later)
+
+> Deployment configuration will be finalized during implementation phase.
+
+**Summary:**
+- Frontend: Heroku (static React build)
+- Backend: Heroku (Node.js)
+- Database: MongoDB Atlas
+
+---
+
+## 12. Environment Variables
+
+### Backend (.env)
+```env
+NODE_ENV=development
+PORT=5000
+
+# Database
+MONGODB_URI=mongodb://localhost:27017/callstack
+
+# JWT
+JWT_SECRET=your-super-secret-256-bit-key
+JWT_EXPIRES_IN=7d
+
+# URLs
+FRONTEND_URL=http://localhost:5173
+
+# Email (SMTP)
+SMTP_HOST=smtp.mailtrap.io
+SMTP_PORT=587
+SMTP_USER=your-smtp-user
+SMTP_PASS=your-smtp-pass
+FROM_EMAIL=noreply@callstack.local
+
+# Rate Limiting
+RATE_LIMIT_WINDOW_MS=900000
+RATE_LIMIT_MAX=100
+```
+
+### Frontend (.env)
+```env
+VITE_API_URL=http://localhost:5000/api/v1
+VITE_APP_NAME=Call Stack
+```
+
+---
+
+## 13. Development Phases & Milestones
+
+### Phase 1: Foundation (Week 1-2)
+| Task | Duration | Deliverable |
+|------|----------|-------------|
+| Project setup (Vite + shadcn) | 2 days | Frontend scaffold |
+| Backend setup (Express + MongoDB) | 2 days | API scaffold |
+| Auth system | 3 days | Signup, login, JWT |
+| User management | 2 days | Profile, password reset |
+
+### Phase 2: Core Features (Week 3-4)
+| Task | Duration | Deliverable |
+|------|----------|-------------|
+| Collections CRUD | 3 days | Create, manage collections |
+| Request builder UI | 4 days | Full request configuration |
+| Client-side executor | 3 days | HTTP execution + assertions |
+| History tracking | 2 days | Execution history |
+
+### Phase 3: Testing & Reports (Week 5-6)
+| Task | Duration | Deliverable |
+|------|----------|-------------|
+| Assertion engine | 3 days | All assertion types |
+| Collection runner | 4 days | Sequential execution |
+| Results & reports | 3 days | Summary, PDF/JSON export |
+| Dashboard analytics | 3 days | Stats, charts |
+
+### Phase 4: Polish & Deploy (Week 7-8)
+| Task | Duration | Deliverable |
+|------|----------|-------------|
+| UI polish | 3 days | Responsive, animations |
+| Security hardening | 2 days | Rate limiting, validation |
+| Heroku deployment | 2 days | Production setup |
+| Testing & QA | 3 days | End-to-end testing |
+
+---
+
+## 14. Risks and Mitigations
+
+| Risk | Mitigation |
+|------|------------|
+| CORS issues with localhost | Configure proper CORS in tested APIs |
+| Heroku dyno sleeping | Use hobby+ dynos or ping service |
+| Large response bodies | Limit response size display, truncate |
+| JWT token theft | Short expiry, HTTPS only, secure storage |
+| MongoDB connection limits | Connection pooling |
+
+### Security Considerations
+1. **Input Validation**: Zod schemas on frontend + backend
+2. **XSS Prevention**: Sanitize response data before rendering
+3. **CORS**: Whitelist only frontend domain
+4. **Helmet**: Set security headers
+5. **Secrets**: Never log sensitive data
+
+---
+
+## 15. Future Scope (V2 Hooks)
+
+| Feature | V2 Capability | V1 Hook |
+|---------|---------------|---------|
+| Teams | Multi-user workspaces | `userId` on all documents |
+| AI Service | Smart test generation | Modular assertion engine |
+| GitHub Sync | Version control | Collections structured for diff |
+| Environments | Variable management | Request model supports variables |
+| Scheduling | Automated runs | Runs model ready for triggers |
+
+### V2 Services (Separate Microservices)
+```
+┌─────────────────────────────────────────────────────────────────┐
+│  V2 ADDITIONAL SERVICES                                          │
+├─────────────────────────────────────────────────────────────────┤
+│                                                                   │
+│  ┌─────────────────┐  ┌─────────────────┐  ┌─────────────────┐ │
+│  │   AI Service    │  │ GitHub Service  │  │ Scheduler       │ │
+│  │                 │  │                 │  │ Service         │ │
+│  │  • Smart tests  │  │  • Sync repos   │  │                 │ │
+│  │  • Auto-assert  │  │  • Version ctrl │  │  • Cron jobs    │ │
+│  │  • Suggestions  │  │  • CI/CD hooks  │  │  • Webhooks     │ │
+│  └─────────────────┘  └─────────────────┘  └─────────────────┘ │
+│                                                                   │
+└─────────────────────────────────────────────────────────────────┘
+```
+
+---
+
+## Appendix: API Response Formats
+
+### Success Response
+```javascript
+{
+  success: true,
+  data: { ... },
+  message: "Operation successful"
+}
+```
+
+### Error Response
+```javascript
+{
+  success: false,
+  error: {
+    code: "VALIDATION_ERROR",
+    message: "Invalid email format",
+    details: [...]
+  }
+}
+```
+
+### Paginated Response
+```javascript
+{
+  success: true,
+  data: [...],
+  pagination: { page: 1, limit: 20, total: 150, pages: 8 }
+}
+```
+
+---
+
+*Document Version: 1.1*  
+*Last Updated: February 9, 2026*  
+*Author: Call Stack Development Team*
